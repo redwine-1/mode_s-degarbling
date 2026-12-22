@@ -1,0 +1,13 @@
+# Training (train.py)
+torch
+numpy
+pyyaml
+tqdm
+loguru          # imported by SepReformer's decorators
+
+# Data preparation (notebooks/create_dataset.ipynb)
+pandas
+scipy
+h5py
+matplotlib
+pyModeS         # CRC check of the bit labels (see TODO in claude.md)

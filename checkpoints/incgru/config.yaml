@@ -1,0 +1,25 @@
+model:
+  name: incgru
+  params:
+    num_sources: 2
+    K: 4
+    C: 256
+    N: 180
+    C_prime: 128
+    num_blocks: 6
+train:
+  epochs: 100
+  batch_size: 64
+  samples_per_epoch: 60000
+  val_samples: null
+  pit: true
+  clip_norm: 5.0
+  patience: 10
+  amp: false
+  optimizer:
+    name: adam
+    lr: 0.001
+  scheduler:
+    name: plateau
+    factor: 0.1
+    patience: 3

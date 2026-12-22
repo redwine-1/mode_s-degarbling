@@ -1,0 +1,28 @@
+# SepReformer. Architecture comes from SepReformer's own yaml (not modified);
+# everything below `train` is what the shared trainer uses.
+model:
+  name: sepreformer
+  params:
+    model_config: SepReformer/models/SepReformer/configs.yaml
+
+train:
+  epochs: 100
+  batch_size: 64
+  samples_per_epoch: 60000
+  val_samples: null
+  pit: true
+  clip_norm: 5.0
+  patience: 10
+  amp: true
+  optimizer:                 # SepReformer recipe
+    name: adamw
+    lr: 1.0e-3
+    weight_decay: 1.0e-2
+  warmup:                    # SepReformer recipe: linear warmup, then constant
+    steps: 1000              # optimizer steps (~1 epoch at 60k samples / batch 64)
+  scheduler:                 # SepReformer recipe, stepped on val loss
+    name: plateau
+    factor: 0.8
+    patience: 2
+    min_lr: 1.0e-10
+    start_epoch: 50   

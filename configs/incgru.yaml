@@ -1,0 +1,27 @@
+# Ind-CGRU, paper setup (Li & Bi 2023, Sec. 4.1)
+model:
+  name: incgru
+  params:
+    num_sources: 2
+    K: 4
+    C: 256
+    N: 180
+    C_prime: 128
+    num_blocks: 6
+
+train:
+  epochs: 100
+  batch_size: 64
+  samples_per_epoch: 60000   # random subset of the train split per epoch (null = all)
+  val_samples: null          # first N val mixtures (null = whole val split)
+  pit: true                  # permutation-invariant training
+  clip_norm: 5.0             # not in the paper, from Conv-TasNet
+  patience: 10               # early stopping (keep above the scheduler patience)
+  amp: false                 # paper does not use mixed precision
+  optimizer:
+    name: adam
+    lr: 1.0e-3
+  scheduler:                 # stepped on val loss
+    name: plateau
+    factor: 0.1
+    patience: 3

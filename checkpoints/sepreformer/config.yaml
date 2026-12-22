@@ -1,0 +1,20 @@
+model:
+  name: sepreformer
+  params:
+    model_config: SepReformer/models/SepReformer/configs.yaml
+train:
+  epochs: 100
+  batch_size: 64
+  samples_per_epoch: 60000
+  val_samples: null
+  pit: true
+  clip_norm: 5.0
+  patience: 10
+  amp: true
+  optimizer:
+    name: adam
+    lr: 0.001
+  scheduler:
+    name: plateau
+    factor: 0.1
+    patience: 3

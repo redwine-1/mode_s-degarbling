@@ -1,0 +1,7 @@
+*.tar.gz
+*.csv
+*.mat
+mixed/
+iq/
+bits/
+degarbled_mag
