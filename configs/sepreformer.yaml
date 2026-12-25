@@ -23,6 +23,5 @@ train:
   scheduler:                 # SepReformer recipe, stepped on val loss
     name: plateau
     factor: 0.8
-    patience: 2
-    min_lr: 1.0e-10
-    start_epoch: 50   
+    patience: 3
+    min_lr: 1.0e-10 

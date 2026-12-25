@@ -12,9 +12,13 @@ train:
   patience: 10
   amp: true
   optimizer:
-    name: adam
+    name: adamw
     lr: 0.001
+    weight_decay: 0.01
+  warmup:
+    steps: 1000
   scheduler:
     name: plateau
-    factor: 0.1
+    factor: 0.8
     patience: 3
+    min_lr: 1.0e-10

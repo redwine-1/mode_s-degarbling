@@ -63,8 +63,9 @@ def unwrap(model):
     return getattr(model, "_orig_mod", model)
 
 
-def save_checkpoint(path, model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg):
+def save_checkpoint(path, model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg, global_step):
     torch.save({"epoch": epoch, "best_val_loss": best_val_loss, "config": cfg,
+                "global_step": global_step,
                 "model_state_dict": unwrap(model).state_dict(),
                 "optimizer_state_dict": optimizer.state_dict(),
                 "scheduler_state_dict": scheduler.state_dict(),
@@ -74,17 +75,22 @@ def save_checkpoint(path, model, optimizer, scheduler, scaler, epoch, best_val_l
 def load_checkpoint(path, model, optimizer, scheduler, scaler, device, weights_only):
     ckpt = torch.load(path, map_location=device, weights_only=False)
     unwrap(model).load_state_dict(ckpt["model_state_dict"])
+    global_step = 0                                   # fresh optimizer -> warm up again
     if not weights_only:
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         scheduler.load_state_dict(ckpt["scheduler_state_dict"])
         scaler.load_state_dict(ckpt["scaler_state_dict"])
-    return ckpt["epoch"], ckpt["best_val_loss"]
+        # checkpoints saved before this change have no counter: treat them as past warmup
+        global_step = ckpt.get("global_step", 10**12)
+    return ckpt["epoch"], ckpt["best_val_loss"], global_step
 
 
 # ------------------------------------------------------------------ train / validate
 def run_epoch(model, loader, device, optimizer=None, scaler=None, use_amp=False,
-              clip_norm=5.0, pit=True, desc=""):
-    """One pass over `loader`. Trains if an optimizer is given, otherwise evaluates."""
+              clip_norm=5.0, pit=True, desc="",
+              global_step=0, warmup_steps=0, base_lr=None):
+    """One pass over `loader`. Trains if an optimizer is given, otherwise evaluates.
+    Returns (mean loss, global_step)."""
     training = optimizer is not None
     model.train(training)
     total, n = 0.0, 0
@@ -100,17 +106,23 @@ def run_epoch(model, loader, device, optimizer=None, scaler=None, use_amp=False,
             loss, _ = neg_si_sdr_loss(est, targets, pit=pit)       # outside autocast, fp32
 
         if training:
+            # linear warmup: lr goes from base_lr/warmup_steps up to base_lr
+            if global_step < warmup_steps:
+                for g in optimizer.param_groups:
+                    g["lr"] = base_lr * (global_step + 1) / warmup_steps
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), clip_norm)
             scaler.step(optimizer)
             scaler.update()
+            global_step += 1
 
         total += loss.item()
         n += 1
-        pbar.set_postfix(loss=f"{total / n:.4f}", si_sdr=f"{-total / n:.2f}dB")
-    return total / n
+        pbar.set_postfix(loss=f"{total / n:.4f}", si_sdr=f"{-total / n:.2f}dB",
+                         lr=f"{optimizer.param_groups[0]['lr']:.1e}" if training else "")
+    return total / n, global_step
 
 
 def train(args):
@@ -129,6 +141,10 @@ def train(args):
     plateau = t["scheduler"]["name"] == "plateau"
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
 
+    warmup_steps = t.get("warmup", {}).get("steps", 0)     # 0 = no warmup (Ind-CGRU)
+    base_lr = t["optimizer"]["lr"]                         # already includes a --lr override
+    global_step = 0
+
     ckpt_dir = Path(args.checkpoint_dir or config.CHECKPOINT_DIR / args.model)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     with open(ckpt_dir / "config.yaml", "w") as f:
@@ -138,7 +154,7 @@ def train(args):
     if args.resume:
         path = ckpt_dir / ("best.pt" if args.from_best else "latest.pt")
         if path.exists():
-            last_epoch, best_val_loss = load_checkpoint(
+            last_epoch, best_val_loss, global_step = load_checkpoint(
                 path, model, optimizer, scheduler, scaler, device, weights_only=args.from_best)
             start_epoch = last_epoch + 1
             print(f"Resumed from {path.name} (epoch {last_epoch}), best val loss {best_val_loss:.4f}")
@@ -162,11 +178,14 @@ def train(args):
         t0 = time.time()
         lr = optimizer.param_groups[0]["lr"]
 
-        train_loss = run_epoch(model, train_loader, device, optimizer, scaler, use_amp,
-                               t["clip_norm"], t["pit"], f"Epoch {epoch} train")
+        train_loss, global_step = run_epoch(
+            model, train_loader, device, optimizer, scaler, use_amp,
+            t["clip_norm"], t["pit"], f"Epoch {epoch} train",
+            global_step=global_step, warmup_steps=warmup_steps, base_lr=base_lr)
         with torch.inference_mode():
-            val_loss = run_epoch(model, val_loader, device, use_amp=use_amp,
-                                 pit=t["pit"], desc=f"Epoch {epoch} val")
+            val_loss, _ = run_epoch(model, val_loader, device, use_amp=use_amp,
+                                    pit=t["pit"], desc=f"Epoch {epoch} val")
+
         scheduler.step(val_loss) if plateau else scheduler.step()
 
         elapsed = time.time() - t0
@@ -175,12 +194,12 @@ def train(args):
 
         if val_loss < best_val_loss:
             best_val_loss, bad_epochs = val_loss, 0
-            save_checkpoint(ckpt_dir / "best.pt", model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg)
+            save_checkpoint(ckpt_dir / "best.pt", model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg, global_step)
             print("  new best, saved best.pt")
         else:
             bad_epochs += 1
 
-        save_checkpoint(ckpt_dir / "latest.pt", model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg)
+        save_checkpoint(ckpt_dir / "latest.pt", model, optimizer, scheduler, scaler, epoch, best_val_loss, cfg, global_step)
         with open(log_file, "a", newline="") as f:
             csv.writer(f).writerow([epoch, lr, train_loss, val_loss, -val_loss, round(elapsed)])
 
