@@ -1,0 +1,32 @@
+# Conv-TasNet, paper defaults (Luo & Mesgarani 2019): Table II best non-causal model
+# ("Conv-TasNet-gLN", 5.1M params) and the training setup of Sec. III-B.
+# L = 16 samples = 2 us at 8 MHz (2 ADS-B bits per frame, hop = 1 bit).
+# The L = 4 ablation (same frame size as Ind-CGRU's K = 4) is configs/convtasnet_l4.yaml.
+model:
+  name: convtasnet
+  params:
+    num_sources: 2
+    N: 512        # encoder filters
+    L: 16         # encoder filter length in samples (stride L/2 = 8)
+    B: 128        # bottleneck channels (= skip channels Sc)
+    H: 512        # channels in the conv blocks
+    P: 3          # kernel size in the conv blocks
+    X: 8          # conv blocks per repeat (dilations 1..128)
+    R: 3          # repeats
+
+train:
+  epochs: 100                # paper
+  batch_size: 64             # not stated in the paper; same as the Ind-CGRU run
+  samples_per_epoch: 60000
+  val_samples: null
+  pit: true                  # paper: uPIT
+  clip_norm: 5.0             # paper
+  patience: 10               # not stated in the paper; 
+  amp: false                 # not used in the paper; 
+  optimizer:
+    name: adam               # paper
+    lr: 1.0e-3               # paper
+  scheduler:                 # paper: halve the lr if val does not improve for 3 epochs
+    name: plateau
+    factor: 0.5
+    patience: 3

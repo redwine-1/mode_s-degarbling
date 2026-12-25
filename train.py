@@ -6,6 +6,8 @@ Shared trainer for every separation model.
     python train.py --model incgru --resume --from-best     # weights only, fresh optimizer
 
 Model + hyper-parameters come from configs/<model>.yaml; a few CLI flags override them.
+<model> is a config name: its `model.name` picks the models/<name>/ package, so several
+configs can share one model (e.g. convtasnet and convtasnet_l4 both build models/convtasnet/).
 Loss: negative complex SI-SDR with PIT (losses.py), same for all models.
 Outputs go to checkpoints/<model>/: best.pt, latest.pt, training_log.csv, config.yaml.
 """
@@ -210,7 +212,8 @@ def train(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", required=True, help="name of a models/<name>/ package, e.g. incgru, sepreformer")
+    p.add_argument("--model", required=True, help="config name: configs/<model>.yaml, outputs in checkpoints/<model>/ "
+                        "(e.g. incgru, sepreformer, convtasnet, convtasnet_l4)")
     p.add_argument("--data-root", default=config.DATA_ROOT)
     p.add_argument("--checkpoint-dir", default=None, help="default: checkpoints/<model>")
     p.add_argument("--resume", action="store_true", help="continue from checkpoints/<model>/latest.pt")

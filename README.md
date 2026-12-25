@@ -1,16 +1,18 @@
-# ADS-B signal separation: Ind-CGRU vs SepReformer
+# ADS-B signal separation: Ind-CGRU vs SepReformer vs Conv-TasNet
 
 Separate two overlapped ("garbled") ADS-B signals received on a single antenna, and compare
-separators on identical data. Two models are included:
+separators on identical data. Three models are included:
 
 | Model | Source |
 |---|---|
 | **Ind-CGRU** | Li & Bi, *Independently convolutional gated recurrent neural unit for space-based ADS-B signal separation with single antenna*, EURASIP J. Adv. Signal Process. 2023:127 |
 | **SepReformer** | `SepReformer/` (third-party code, not modified) |
+| **Conv-TasNet** | Luo & Mesgarani, *Conv-TasNet: Surpassing Ideal Time-Frequency Magnitude Masking for Speech Separation*, IEEE/ACM TASLP 2019; `ConvTasNet/` is the official [naplab repo](https://github.com/naplab/Conv-TasNet) (not modified). Trained twice: paper default L = 16 and L = 4. |
 
-Both take the complex I/Q mixture and output two complex signals. They share the data, the loss
+All take the complex I/Q mixture and output two complex signals. They share the data, the loss
 (negative complex SI-SDR with permutation-invariant training) and the trainer, so results are
-comparable. Design decisions and open TODOs are in [claude.md](claude.md).
+comparable. Design decisions and open TODOs are in [CLAUDE.md](CLAUDE.md). Both papers are in
+`papers/`.
 
 ## Folder layout
 
@@ -21,16 +23,22 @@ comparable. Design decisions and open TODOs are in [claude.md](claude.md).
 ├── data.py                   # mixture dataset + dataloaders
 ├── losses.py                 # shared loss (complex SI-SDR + PIT)
 ├── configs/
-│   ├── incgru.yaml           # model + training settings per model
-│   └── sepreformer.yaml
+│   ├── incgru.yaml           # model + training settings per run
+│   ├── sepreformer.yaml
+│   ├── convtasnet.yaml       # Conv-TasNet, paper defaults (L = 16)
+│   └── convtasnet_l4.yaml    # Conv-TasNet ablation, L = 4 (same frames as Ind-CGRU)
 ├── models/
 │   ├── __init__.py           # build_model(name, **params)
 │   ├── incgru/
 │   │   ├── __init__.py       # build()
 │   │   └── model.py          # Ind-CGRU network + loss (unchanged original file)
-│   └── sepreformer/
-│       └── __init__.py       # adapter around SepReformer/
+│   ├── sepreformer/
+│   │   └── __init__.py       # adapter around SepReformer/
+│   └── convtasnet/
+│       └── __init__.py       # adapter around ConvTasNet/ (uses its TCN, 2-channel enc/dec)
 ├── SepReformer/              # third-party SepReformer code (untouched)
+├── ConvTasNet/               # official naplab Conv-TasNet code (untouched, CC BY-NC-SA 3.0)
+├── papers/                   # Ind-CGRU and Conv-TasNet papers (PDF)
 ├── notebooks/
 │   └── create_dataset.ipynb  # data download/conversion + mixture generation
 ├── dataset/                  # data (not code), see below
@@ -43,6 +51,12 @@ comparable. Design decisions and open TODOs are in [claude.md](claude.md).
 
 ```bash
 pip install -r requirements.txt
+```
+
+`ConvTasNet/` is a copy of the official repo. If it is missing, get it with:
+
+```bash
+git clone https://github.com/naplab/Conv-TasNet.git ConvTasNet && rm -rf ConvTasNet/.git
 ```
 
 Run everything from the repository root.
@@ -80,7 +94,13 @@ in other Jupyter front-ends start the kernel from the repo root.
 ```bash
 python train.py --model incgru
 python train.py --model sepreformer
+python train.py --model convtasnet       # Conv-TasNet, L = 16 (paper default)
+python train.py --model convtasnet_l4    # Conv-TasNet, L = 4 (ablation)
 ```
+
+`--model` is the name of a file in `configs/`. Its `model.name` picks the code in `models/`, so
+`convtasnet` and `convtasnet_l4` use the same model code with different settings and write to
+separate folders (`checkpoints/convtasnet/`, `checkpoints/convtasnet_l4/`).
 
 Useful flags (all optional, they override `configs/<model>.yaml`):
 
@@ -111,19 +131,43 @@ The test split is not touched by training. Choose checkpoints on validation only
 
 ### Per-model settings
 
-`configs/<model>.yaml` holds the model parameters and the training recipe. They currently follow
-each model's original setup, so they are **not identical**:
+`configs/<model>.yaml` holds the model parameters and the training recipe. The epoch budget,
+batch size, early stopping, data, loss and PIT are the same for all models; the optimizer and
+scheduler follow each model's own paper/recipe:
 
-| | Ind-CGRU | SepReformer |
-|---|---|---|
-| batch size | 6 | 16 |
-| optimizer | Adam, lr 1e-3 | AdamW, lr 1e-3, wd 1e-2 |
-| scheduler | ReduceLROnPlateau (×0.1, patience 3) | CosineAnnealingWarmRestarts (T_0 35, T_mult 2) |
-| early stopping | 10 epochs | 5 epochs |
-| mixed precision | off | on |
+| | Ind-CGRU | SepReformer | Conv-TasNet (both L) |
+|---|---|---|---|
+| epochs / samples per epoch | 100 / 60,000 | 100 / 60,000 | 100 / 60,000 |
+| batch size | 64 (paper: 6) | 64 | 64 (paper: not stated) |
+| optimizer | Adam, lr 1e-3 | AdamW, lr 1e-3, wd 1e-2 | Adam, lr 1e-3 |
+| warmup | none | 1000 steps, linear | none |
+| scheduler (on val loss) | plateau ×0.1, patience 3 | plateau ×0.8, patience 3 | plateau ×0.5, patience 3 |
+| early stopping | 10 epochs | 10 epochs | 10 epochs |
+| grad clipping | 5 | 5 | 5 |
+| mixed precision | off | on | off |
 
-For a strictly fair comparison, align the ones you consider part of the "same conditions"
-(epoch budget, early stopping, batch size) in the two yaml files.
+### Conv-TasNet: L = 16 and L = 4
+
+The architecture follows the paper's best non-causal model (Table II, "Conv-TasNet-gLN"):
+N = 512 encoder filters, B = Sc = 128, H = 512, P = 3, X = 8 blocks × R = 3 repeats, gLN, linear
+encoder/decoder without bias, sigmoid masks, stride L/2. About 5.07M parameters.
+
+L is the encoder filter length in samples; it is the same thing as K in the Ind-CGRU paper.
+
+| Run | L | Stride | At 8 MHz | Frames for T = 1176 |
+|---|---|---|---|---|
+| `convtasnet` | 16 (paper default) | 8 | 2 µs window = 2 ADS-B bits, hop = 1 bit | 150 |
+| `convtasnet_l4` | 4 | 2 | 0.5 µs window = 1 PPM pulse (same as Ind-CGRU K = 4) | 590 |
+
+The paper picked L = 16 for 8 kHz speech. The L = 4 run gives Conv-TasNet the same encoder
+frames as Ind-CGRU, so the difference between the two comes from the separator only.
+L = 4 has ~4× more frames: about 11 GiB of activations at batch 64 (vs ~3 GiB for L = 16), so it
+is slower and needs most of a 16 GB GPU. If it runs out of memory, use `--batch-size 32` and
+report it.
+
+Differences from the original `TasNet` class: the encoder takes 2 channels (I, Q) and the
+decoder returns 2 channels, the same change as for Ind-CGRU. The TCN separator is the original
+code, imported unchanged from `ConvTasNet/utility/models.py`.
 
 ## Adding a new model
 
@@ -138,12 +182,16 @@ The trainer, data, loss and checkpoints need no changes.
 
 ## Notes
 
-- `models/incgru/model.py` is the original Ind-CGRU file and `SepReformer/` is third-party code.
-  Neither is modified. Ask before changing them.
+- `models/incgru/model.py` is the original Ind-CGRU file; `SepReformer/` and `ConvTasNet/` are
+  third-party code. None of them is modified. Ask before changing them.
+- In the original Conv-TasNet TCN the last block's residual conv (`separator.TCN.23.res_out`,
+  65,664 params) is computed but never used, because the output is the sum of the skip paths.
+  Subtract it when you report parameters (5,066,929 total, 5,001,265 used for L = 16).
+- `ConvTasNet/` is licensed CC BY-NC-SA 3.0 (non-commercial). Cite the paper.
 - `losses.py` re-exports the loss from `models/incgru/model.py`, so every model is trained with
   the same code.
 - SepReformer's auxiliary per-stage outputs are ignored; both models use the same final-output
   loss. Its parameter count therefore includes the unused auxiliary decoder heads
   (`out_layer_bn`, `decoder_bn`), which matters when you report params for the comparison.
-- Not implemented yet (see the TODO list in [claude.md](claude.md)): bit-label CRC cleaning,
+- Not implemented yet (see the TODO list in [CLAUDE.md](CLAUDE.md)): bit-label CRC cleaning,
   the PPM decoder, evaluation (decoding accuracy / BER), and MACs / inference time.
